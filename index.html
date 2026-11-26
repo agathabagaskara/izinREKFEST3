@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portal Verifikasi Izin</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--tx:#1c2430;--mu:#6b7686;--bd:#e2e6ec;--pr:#c8102e;--ok:#15803d;--no:#b91c1c;--wa:#b45309}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d222a;--tx:#e8ecf2;--mu:#98a3b3;--bd:#2c333d;--ok:#4ade80;--no:#f87171;--wa:#fbbf24}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{background:var(--pr);color:#fff;padding:14px 20px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+header h1{font-size:18px;margin:0}main{max-width:1100px;margin:20px auto;padding:0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:18px;margin-bottom:16px}
+h2{font-size:16px;margin:0 0 12px}label{display:block;font-size:13px;color:var(--mu);margin:10px 0 4px}
+input,select,textarea{width:100%;padding:9px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--tx);font:inherit}
+button{padding:9px 16px;border:0;border-radius:6px;background:var(--pr);color:#fff;font:inherit;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+header button{background:#fff;color:var(--pr)}button.ok{background:var(--ok);color:#fff}button.no{background:var(--no);color:#fff}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--bd);vertical-align:top}
+th{color:var(--mu);font-weight:600;white-space:nowrap}.b{padding:2px 8px;border-radius:99px;font-size:12px;border:1px solid currentColor}
+.Menunggu{color:var(--wa)}.Disetujui{color:var(--ok)}.Ditolak{color:var(--no)}
+.tabs{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}.tabs button{background:var(--bd);color:var(--tx)}.tabs button.on{background:var(--pr);color:#fff}
+.note{font-size:12px;color:var(--mu)}.err{color:var(--no);font-size:13px;margin-top:8px}
+a{color:var(--pr)}
+@media (prefers-color-scheme:dark){a{color:#ff8a9a}}
+@media(max-width:600px){.row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>Portal Verifikasi Izin</h1><button id="mode" onclick="toggleAdmin()"></button></header>
+<main id="app"></main>
+<script>
+const CONFIG = {
+  // 1) Link CSV dari spreadsheet pengajuan (File > Share > Publish to web > pilih sheet > CSV)
+  CSV_URL: "",
+  // 2) URL Web App Apps Script (berakhiran /exec). Kosong = MODE DEMO (data lokal di browser)
+  SCRIPT_URL: "",
+  DEMO_KODE: "demo123", // kode persetujuan untuk mode demo
+  MAX_MB: 5             // ukuran maksimal lampiran
+};
+const DIVISI = ["HOD","CED","ID","TD","PR","PDD","SHD","SPD"];
+const JENIS  = ["Izin Tidak Hadir","Izin Terlambat","Izin Pulang Cepat"];
+
+const DEMO = !CONFIG.SCRIPT_URL;
+let rows = [], tab = "Menunggu", err = "", kode = null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt = d => d ? new Date(d).toLocaleDateString("id-ID",{day:"2-digit",month:"short",year:"numeric"}) : "-";
+// tanggal tanpa jam (yyyy-mm-dd) -> diproses lokal supaya tidak geser sehari
+const fmtD = d => {
+  if(!d) return "-";
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d);
+  const dt = m ? new Date(+m[1], +m[2]-1, +m[3]) : new Date(d);
+  return isNaN(dt) ? esc(d) : dt.toLocaleDateString("id-ID",{day:"2-digit",month:"short",year:"numeric"});
+};
+const toB64 = f => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(String(r.result).split(",")[1]);
+  r.onerror = () => rej(new Error("Gagal membaca file."));
+  r.readAsDataURL(f);
+});
+const safeUrl = u => /^https?:\/\//i.test(u||"") ? u : "";
+
+function parseCSV(t){const r=[];let row=[],f="",q=false;for(let i=0;i<t.length;i++){const c=t[i];
+  if(q){if(c=='"'){if(t[i+1]=='"'){f+='"';i++}else q=false}else f+=c}
+  else if(c=='"')q=true;else if(c==","){row.push(f);f=""}
+  else if(c=="\n"){row.push(f);r.push(row);row=[];f=""}else if(c!="\r")f+=c}
+  if(f||row.length){row.push(f);r.push(row)}return r}
+
+async function api(action,data={}){
+  const r=await fetch(CONFIG.SCRIPT_URL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({action,...data})});
+  const t=await r.text();
+  try{return JSON.parse(t)}catch(e){throw new Error("Apps Script tidak membalas JSON. Cek Deploy: 'Who has access' harus Anyone, dan pakai URL /exec.")}
+}
+async function load(){
+  err="";
+  try{
+    if(DEMO){rows=JSON.parse(localStorage.getItem("izin_demo")||"[]");return}
+    if(!CONFIG.CSV_URL){err="CSV_URL belum diisi.";return}
+    const sep = CONFIG.CSV_URL.includes("?") ? "&" : "?";
+    const t=await (await fetch(CONFIG.CSV_URL+sep+"t="+Date.now())).text();
+    const [h,...d]=parseCSV(t).filter(r=>r.length>1);
+    rows=d.map(r=>Object.fromEntries(h.map((k,i)=>[k.trim().toLowerCase().replace(/\s+/g,"_"),r[i]||""])));
+  }catch(e){err="Gagal memuat data: "+e.message}
+}
+async function toggleAdmin(){
+  if(kode!==null){kode=null;render();return}
+  const k=prompt("Masukkan kode persetujuan:");
+  if(!k)return;
+  if(DEMO){ if(k!==CONFIG.DEMO_KODE){alert("Kode salah.");return} }
+  else{ try{const r=await api("cek",{kode:k}); if(!r.ok){alert("Kode salah.");return}}catch(x){alert("Gagal: "+x.message);return} }
+  kode=k;render();
+}
+async function submitIzin(e){
+  e.preventDefault();
+  const f=e.target, btn=f.querySelector("button"), st=f.querySelector("#st");
+  const say=(m,bad)=>{st.textContent=m;st.className=bad?"err":"note";if(!bad&&m.startsWith("Pengajuan terkirim"))st.style.color="var(--ok)";else st.style.color=""};
+  const rec={id:"IZ"+Date.now(),waktu:new Date().toISOString(),nama:f.nama.value.trim(),nim:f.nim.value.trim(),
+    divisi:f.divisi.value,jenis:f.jenis.value,tanggal_rapat:f.tanggal_rapat.value,alasan:f.alasan.value.trim(),
+    status:"Menunggu",diproses_oleh:"",catatan:"",waktu_proses:"",lampiran:""};
+  if(!DIVISI.includes(rec.divisi)){say("Pilih divisi.",true);return}
+  const file=f.file.files[0];
+  if(file && file.size>CONFIG.MAX_MB*1024*1024){say("Ukuran file maksimal "+CONFIG.MAX_MB+" MB.",true);return}
+  btn.disabled=true;btn.textContent="Mengirim… (bisa 5–10 detik)";say("");
+  try{
+    if(DEMO){
+      if(file)rec.lampiran="(demo) "+file.name;
+      rows.push(rec);localStorage.setItem("izin_demo",JSON.stringify(rows));
+    }else{
+      const payload={data:rec};
+      if(file)payload.file={name:file.name,type:file.type||"application/octet-stream",data:await toB64(file)};
+      const r=await api("submit",payload);
+      if(!r.ok)throw new Error(r.error||"Ditolak oleh server.");
+      rec.lampiran=r.url||"";
+      rows.push(rec);
+    }
+    f.reset();tab="Menunggu";render();
+    const s2=document.querySelector("#st");s2.textContent="Pengajuan terkirim ✓";s2.style.color="var(--ok)";
+  }catch(x){say("Gagal mengirim: "+x.message,true);btn.disabled=false;btn.textContent="Kirim Pengajuan"}
+}
+async function decide(id,status){
+  const catatan=prompt(status=="Ditolak"?"Alasan penolakan:":"Catatan (opsional):","");
+  if(catatan===null)return;
+  if(DEMO){
+    const r=rows.find(x=>x.id==id);
+    Object.assign(r,{status,diproses_oleh:"Super User",catatan,waktu_proses:new Date().toISOString()});
+    localStorage.setItem("izin_demo",JSON.stringify(rows));
+    alert("Demo: status tersimpan (email tidak dikirim di mode demo).");
+  }else{
+    try{
+      const r=await api("decide",{kode,id,status,catatan});
+      if(!r.ok){alert(r.error);return}
+      Object.assign(rows.find(x=>x.id==id),{status,diproses_oleh:"Super User",catatan,waktu_proses:new Date().toISOString()});
+      alert(r.mail ? "Status tersimpan & email notifikasi terkirim ✓" : "Status tersimpan, tetapi email TIDAK terkirim:\n"+(r.mail_error||"alasan tidak diketahui"));
+    }catch(x){alert("Gagal: "+x.message);return}
+  }
+  render();
+}
+function lampiranCell(r){
+  const u=safeUrl(r.lampiran);
+  if(u)return `<a href="${esc(u)}" target="_blank" rel="noopener">Lihat</a>`;
+  return r.lampiran?`<span class="note">${esc(r.lampiran)}</span>`:"-";
+}
+function table(list){
+  const adm=kode!==null;
+  if(!list.length)return '<p class="note">Belum ada data.</p>';
+  return `<div class="tw"><table><tr><th>Diajukan</th><th>Nama</th><th>NIM</th><th>Divisi</th><th>Jenis</th><th>Tanggal Rapat</th><th>Alasan</th><th>Lampiran</th><th>Status</th><th>${adm?"Aksi":"Catatan"}</th></tr>`+
+  list.slice().reverse().map(r=>`<tr><td>${fmt(r.waktu)}</td><td>${esc(r.nama)}</td><td>${esc(r.nim)}</td><td>${esc(r.divisi)}</td><td>${esc(r.jenis)}</td><td>${fmtD(r.tanggal_rapat)}</td><td>${esc(r.alasan)}</td>
+  <td>${lampiranCell(r)}</td>
+  <td><span class="b ${esc(r.status)}">${esc(r.status)}</span></td>
+  <td>${adm&&r.status=="Menunggu"?`<button class="ok" onclick="decide('${esc(r.id)}','Disetujui')">Setujui</button> <button class="no" onclick="decide('${esc(r.id)}','Ditolak')">Tolak</button>`:`<span class="note">${esc(r.catatan)}</span>`}</td></tr>`).join("")+"</table></div>";
+}
+function render(){
+  $("#mode").textContent=kode!==null?"Keluar Mode Persetujuan":"Mode Persetujuan";
+  const list=tab=="Semua"?rows:rows.filter(r=>r.status==tab);
+  $("#app").innerHTML=`<div class="card"><h2>Ajukan Izin</h2><form onsubmit="submitIzin(event)">
+  <div class="row"><div><label>Nama</label><input name="nama" required></div><div><label>NIM</label><input name="nim" required inputmode="numeric"></div></div>
+  <div class="row"><div><label>Divisi</label><select name="divisi" required><option value="">Pilih divisi…</option>${DIVISI.map(d=>`<option>${d}</option>`).join("")}</select></div>
+  <div><label>Jenis</label><select name="jenis">${JENIS.map(j=>`<option>${j}</option>`).join("")}</select></div></div>
+  <div class="row"><div><label>Tanggal Rapat Diadakan</label><input type="date" name="tanggal_rapat" required></div><div></div></div>
+  <label>Alasan</label><textarea name="alasan" rows="3" required></textarea>
+  <label>Lampiran (surat dokter, dll – opsional, maks ${CONFIG.MAX_MB} MB)</label><input type="file" name="file" accept="image/*,.pdf">
+  <p><button>Kirim Pengajuan</button></p><div id="st" class="note"></div></form>
+  ${DEMO?`<p class="note">MODE DEMO – data tersimpan di browser ini saja. Kode persetujuan demo: ${esc(CONFIG.DEMO_KODE)}</p>`:""}</div>
+  <div class="card"><h2>Daftar Pengajuan</h2><div class="tabs">${["Menunggu","Disetujui","Ditolak","Semua"].map(t=>`<button class="${t==tab?"on":""}" onclick="tab='${t}';render()">${t} (${t=="Semua"?rows.length:rows.filter(r=>r.status==t).length})</button>`).join("")}</div>
+  ${table(list)}${err?`<div class="err">${esc(err)}</div>`:""}</div>`;
+}
+render();load().then(render);
+</script>
+</body>
+</html>
