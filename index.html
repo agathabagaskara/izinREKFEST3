@@ -32,10 +32,9 @@ a{color:var(--pr)}
 <main id="app"></main>
 <script>
 const CONFIG = {
-  // 1) Link CSV dari spreadsheet pengajuan (File > Share > Publish to web > pilih sheet > CSV)
-  CSV_URL: "https://docs.google.com/spreadsheets/d/e/2PACX-1vT7ra1mx2Kvh3diMFn7-ZQd-ZUur_54fqW4gC7AKDgHBjrRxDxLKVIHCIJucg0y2-Hb7xMyh1-0F36N/pub?gid=0&single=true&output=csv",
-  // 2) URL Web App Apps Script (berakhiran /exec). Kosong = MODE DEMO (data lokal di browser)
+  // URL Web App Apps Script (berakhiran /exec). Kosong = MODE DEMO (data lokal di browser)
   SCRIPT_URL: "https://script.google.com/macros/s/AKfycbzwE94_149_Il1aIKw9tCENeJNz7cTRysmUUTKBT-GZlVfxESxnhwnndluy0R0atjYN/exec",
+  REFRESH_SEC: 10,      // daftar dimuat ulang otomatis tiap N detik (0 = mati)
   DEMO_KODE: "demo123", // kode persetujuan untuk mode demo
   MAX_MB: 5             // ukuran maksimal lampiran
 };
@@ -77,11 +76,9 @@ async function load(){
   err="";
   try{
     if(DEMO){rows=JSON.parse(localStorage.getItem("izin_demo")||"[]");return}
-    if(!CONFIG.CSV_URL){err="CSV_URL belum diisi.";return}
-    const sep = CONFIG.CSV_URL.includes("?") ? "&" : "?";
-    const t=await (await fetch(CONFIG.CSV_URL+sep+"t="+Date.now())).text();
-    const [h,...d]=parseCSV(t).filter(r=>r.length>1);
-    rows=d.map(r=>Object.fromEntries(h.map((k,i)=>[k.trim().toLowerCase().replace(/\s+/g,"_"),r[i]||""])));
+    const r=await (await fetch(CONFIG.SCRIPT_URL+"?action=list&t="+Date.now())).json();
+    if(!r.ok)throw new Error(r.error||"Server menolak.");
+    rows=r.rows;
   }catch(e){err="Gagal memuat data: "+e.message}
 }
 async function toggleAdmin(){
@@ -135,7 +132,7 @@ async function decide(id,status){
       alert(r.mail ? "Status tersimpan & email notifikasi terkirim ✓" : "Status tersimpan, tetapi email TIDAK terkirim:\n"+(r.mail_error||"alasan tidak diketahui"));
     }catch(x){alert("Gagal: "+x.message);return}
   }
-  render();
+  renderList();
 }
 function lampiranCell(r){
   const u=safeUrl(r.lampiran);
@@ -151,9 +148,14 @@ function table(list){
   <td><span class="b ${esc(r.status)}">${esc(r.status)}</span></td>
   <td>${adm&&r.status=="Menunggu"?`<button class="ok" onclick="decide('${esc(r.id)}','Disetujui')">Setujui</button> <button class="no" onclick="decide('${esc(r.id)}','Ditolak')">Tolak</button>`:`<span class="note">${esc(r.catatan)}</span>`}</td></tr>`).join("")+"</table></div>";
 }
+function renderList(){
+  const el=$("#list"); if(!el)return;
+  const list=tab=="Semua"?rows:rows.filter(r=>r.status==tab);
+  el.innerHTML=`<h2>Daftar Pengajuan</h2><div class="tabs">${["Menunggu","Disetujui","Ditolak","Semua"].map(t=>`<button class="${t==tab?"on":""}" onclick="tab='${t}';renderList()">${t} (${t=="Semua"?rows.length:rows.filter(r=>r.status==t).length})</button>`).join("")}</div>
+  ${table(list)}${err?`<div class="err">${esc(err)}</div>`:""}`;
+}
 function render(){
   $("#mode").textContent=kode!==null?"Keluar Mode Persetujuan":"Mode Persetujuan";
-  const list=tab=="Semua"?rows:rows.filter(r=>r.status==tab);
   $("#app").innerHTML=`<div class="card"><h2>Ajukan Izin</h2><form onsubmit="submitIzin(event)">
   <div class="row"><div><label>Nama</label><input name="nama" required></div><div><label>NIM</label><input name="nim" required inputmode="numeric"></div></div>
   <div class="row"><div><label>Divisi</label><select name="divisi" required><option value="">Pilih divisi…</option>${DIVISI.map(d=>`<option>${d}</option>`).join("")}</select></div>
@@ -163,10 +165,18 @@ function render(){
   <label>Lampiran (surat dokter, dll – opsional, maks ${CONFIG.MAX_MB} MB)</label><input type="file" name="file" accept="image/*,.pdf">
   <p><button>Kirim Pengajuan</button></p><div id="st" class="note"></div></form>
   ${DEMO?`<p class="note">MODE DEMO – data tersimpan di browser ini saja. Kode persetujuan demo: ${esc(CONFIG.DEMO_KODE)}</p>`:""}</div>
-  <div class="card"><h2>Daftar Pengajuan</h2><div class="tabs">${["Menunggu","Disetujui","Ditolak","Semua"].map(t=>`<button class="${t==tab?"on":""}" onclick="tab='${t}';render()">${t} (${t=="Semua"?rows.length:rows.filter(r=>r.status==t).length})</button>`).join("")}</div>
-  ${table(list)}${err?`<div class="err">${esc(err)}</div>`:""}</div>`;
+  <div class="card" id="list"></div>`;
+  renderList();
 }
-render();load().then(render);
+render();load().then(renderList);
+let busy=false;
+async function refresh(){
+  if(busy||DEMO||document.hidden)return;
+  busy=true;try{await load()}finally{busy=false}
+  renderList();
+}
+if(!DEMO&&CONFIG.REFRESH_SEC>0)setInterval(refresh,CONFIG.REFRESH_SEC*1000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh()});
 </script>
 </body>
 </html>
