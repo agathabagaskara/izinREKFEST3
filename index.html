@@ -87,7 +87,7 @@ async function toggleAdmin(){
   if(!k)return;
   if(DEMO){ if(k!==CONFIG.DEMO_KODE){alert("Kode salah.");return} }
   else{ try{const r=await api("cek",{kode:k}); if(!r.ok){alert("Kode salah.");return}}catch(x){alert("Gagal: "+x.message);return} }
-  kode=k;render();
+  kode=k;render();await load();renderList();
 }
 async function submitIzin(e){
   e.preventDefault();
@@ -165,13 +165,13 @@ function render(){
   <label>Lampiran (surat dokter, dll – opsional, maks ${CONFIG.MAX_MB} MB)</label><input type="file" name="file" accept="image/*,.pdf">
   <p><button>Kirim Pengajuan</button></p><div id="st" class="note"></div></form>
   ${DEMO?`<p class="note">MODE DEMO – data tersimpan di browser ini saja. Kode persetujuan demo: ${esc(CONFIG.DEMO_KODE)}</p>`:""}</div>
-  <div class="card" id="list"></div>`;
+  ${kode!==null?'<div class="card" id="list"></div>':""}`;
   renderList();
 }
-render();load().then(renderList);
+render();if(DEMO)load();
 let busy=false;
 async function refresh(){
-  if(busy||DEMO||document.hidden)return;
+  if(busy||DEMO||kode===null||document.hidden)return;
   busy=true;try{await load()}finally{busy=false}
   renderList();
 }
